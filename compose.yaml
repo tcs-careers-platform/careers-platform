@@ -1,0 +1,124 @@
+x-db: &database
+  image: postgres:15-alpine@sha256:5fe8ca7fc662071188c30271cb870d1ce9a6ec4578c934b064697ae77a9241e1
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL","pg_isready -U postgres -d postgres"]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+x-service: &app
+  restart: unless-stopped
+  mem_limit: 384m
+  cpus: 1.0
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    test: ["CMD","python","-c","from urllib.request import urlopen;urlopen('http://localhost:8000/health',timeout=2)"]
+    interval: 6s
+    timeout: 4s
+    retries: 10
+    start_interval: 2s
+    start_period: 6s
+services:
+  identity-db:
+    <<: *database
+    environment: {POSTGRES_PASSWORD: "${IDENTITY_DB:?}"}
+    volumes: ["identity-storage:/var/lib/postgresql/data"]
+    networks: [auth-store]
+  hiring-db:
+    <<: *database
+    environment: {POSTGRES_PASSWORD: "${HIRING_DB:?}"}
+    volumes: ["hiring-storage:/var/lib/postgresql/data"]
+    networks: [hiring-store]
+  support-db:
+    <<: *database
+    environment: {POSTGRES_PASSWORD: "${SUPPORT_DB:?}"}
+    volumes: ["support-storage:/var/lib/postgresql/data"]
+    networks: [support-store]
+  web:
+    image: ${WEB_IMAGE:-careers-v3/web:1.0.0}
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    depends_on:
+      edge: {condition: service_healthy}
+    networks: [front]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/portals').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  edge:
+    <<: *app
+    image: ${EDGE_IMAGE:-careers-v3/edge:1.0.0}
+    environment:
+      SESSION_URL: postgresql+psycopg://postgres:${IDENTITY_DB}@identity-db/postgres
+      CAREERS_ACCOUNTS: /run/private/accounts.json
+      ASSISTANT_KEY: ${ASSISTANT_KEY:?}
+      HIRING_KEY: ${HIRING_KEY:?}
+      SUPPORT_KEY: ${SUPPORT_KEY:?}
+      ASSISTANT_URL: http://assistant:8000
+      HIRING_URL: http://hiring:8000
+      SUPPORT_URL: http://support:8000
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    volumes:
+      - "${ACCOUNTS:?}:/run/private/accounts.json:ro"
+    depends_on:
+      identity-db: {condition: service_healthy}
+    networks: [front,auth-store,to-hiring,to-support,to-assistant]
+  hiring:
+    <<: *app
+    image: ${HIRING_IMAGE:-careers-v3/hiring:1.0.0}
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${HIRING_DB}@hiring-db/postgres
+      SERVICE_KEY: ${HIRING_KEY:?}
+      DELIVERY_KEY: ${DELIVERY_KEY:?}
+      REQUIRE_IMPORT: ${REQUIRE_IMPORT:-0}
+      AI_ENABLED: ${AI_ENABLED:-false}
+    depends_on:
+      hiring-db: {condition: service_healthy}
+    networks: [hiring-store,to-hiring,catalog,inbox]
+  support:
+    <<: *app
+    image: ${SUPPORT_IMAGE:-careers-v3/support:1.0.0}
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${SUPPORT_DB}@support-db/postgres
+      SERVICE_KEY: ${SUPPORT_KEY:?}
+    depends_on:
+      support-db: {condition: service_healthy}
+    networks: [support-store,to-support]
+  relay:
+    image: ${SUPPORT_IMAGE:-careers-v3/support:1.0.0}
+    command: ["python","-m","backend.relay"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${SUPPORT_DB}@support-db/postgres
+      INBOX_URL: http://hiring:8000
+      DELIVERY_KEY: ${DELIVERY_KEY:?}
+    depends_on:
+      support: {condition: service_healthy}
+    networks: [support-store,inbox]
+  assistant:
+    <<: *app
+    image: ${ASSISTANT_IMAGE:-careers-v3/assistant:1.0.0}
+    environment:
+      SERVICE_KEY: ${ASSISTANT_KEY:?}
+      CATALOG_URL: http://hiring:8000
+      AI_ENABLED: ${AI_ENABLED:-false}
+      AI_BASE_URL: ${AI_BASE_URL:-https://ai.example.invalid}
+      AI_API_KEY: ${AI_API_KEY:-PLACEHOLDER}
+      AI_MODEL: ${AI_MODEL:-PLACEHOLDER}
+    networks: [to-assistant,catalog,provider]
+volumes:
+  hiring-storage:
+  support-storage:
+  identity-storage:
+networks:
+  front: {}
+  provider: {}
+  to-hiring: {internal: true}
+  to-support: {internal: true}
+  to-assistant: {internal: true}
+  hiring-store: {internal: true}
+  auth-store: {internal: true}
+  support-store: {internal: true}
+  catalog: {internal: true}
+  inbox: {internal: true}

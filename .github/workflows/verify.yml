@@ -1,0 +1,29 @@
+name: platform
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./stack config --quiet
+      - run: python3 -m compileall -q ops tests
+      - run: for script in stack ops/*.sh; do bash -n "$script"; done
+      - run: for test in tests/*.mjs; do node --check "$test"; done
+  integration:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Load release manifest from a configured registry
+        run: |
+          grep -q '@sha256:' release.env || { echo 'Configure the release manifest for a registry before hosted integration'; exit 1; }
+          ./stack pull
+      - run: make setup test-contracts test-journey

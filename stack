@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+project="${STACK:-demo}"
+[[ "$project" =~ ^[a-z][a-z0-9-]*$ ]] || exit 2
+python3 ops/configure.py "$project"
+export LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)
+export ACCOUNTS="$PWD/.runtime/$project/.local-accounts.json"
+exec docker compose --project-name "careers-v3-$project" --env-file "release.env" --env-file ".runtime/$project/stack.env" -f compose.yaml "$@"
